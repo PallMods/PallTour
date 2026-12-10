@@ -1,0 +1,125 @@
+name: Build & Publish PallTour Release
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.0'
+          channel: 'stable'
+
+      - name: Generate Android & iOS Project Files
+        run: flutter create . --project-name palltour
+
+      - name: Configure Android Permissions & minSdk
+        run: |
+          python3 -c '
+          import pathlib
+
+          # 1. Atur minSdk = 23 di build.gradle / build.gradle.kts
+          for p in [pathlib.Path("android/app/build.gradle.kts"), pathlib.Path("android/app/build.gradle")]:
+              if p.exists():
+                  txt = p.read_text()
+                  txt = txt.replace("minSdk = flutter.minSdkVersion", "minSdk = 23")
+                  txt = txt.replace("minSdkVersion flutter.minSdkVersion", "minSdkVersion 23")
+                  p.write_text(txt)
+
+          # 2. Tambahkan izin GPS, Internet, & Mic di AndroidManifest.xml
+          manifest = pathlib.Path("android/app/src/main/AndroidManifest.xml")
+          m_txt = manifest.read_text()
+          perms = """    <uses-permission android:name="android.permission.INTERNET"/>
+              <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+              <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
+              <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+              <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
+          """
+          if "ACCESS_FINE_LOCATION" not in m_txt:
+              m_txt = m_txt.replace("<application", perms + "    <application")
+          m_txt = m_txt.replace("android:label=\"palltour\"", "android:label=\"PallTour\"")
+          manifest.write_text(m_txt)
+          '
+
+      - name: Install Dependencies & Build Release APK
+        run: |
+          flutter pub get
+          flutter build apk --release
+
+      - name: Upload APK ke GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: PallTour v1.0.${{ github.run_number }}
+          body: |
+            Rilis otomatis **PallTour** (Peta Satelit Hybrid, Ikon Top-Down Motor/Mobil, Live Cam PiP, Interkom PTT/VOX + Live Teks CC).
+            - **Android:** Unduh file `app-release.apk` di bawah lalu langsung install di HP.
+            - **iOS:** Unduh file `PallTour-iOS-unsigned.ipa` (install via AltStore / Sideloadly / Xcode).
+          files: |
+            build/app/outputs/flutter-apk/app-release.apk
+
+  build-ios:
+    name: Build iOS IPA
+    needs: build-android
+    runs-on: macos-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.0'
+          channel: 'stable'
+
+      - name: Generate Project & Configure iOS Permissions
+        run: |
+          flutter create . --project-name palltour
+          python3 -c '
+          import pathlib
+          plist = pathlib.Path("ios/Runner/Info.plist")
+          txt = plist.read_text()
+          keys = """\t<key>NSLocationWhenInUseUsageDescription</key>
+          \t<string>PallTour membutuhkan lokasi GPS untuk peta konvoi.</string>
+          \t<key>NSMicrophoneUsageDescription</key>
+          \t<string>PallTour membutuhkan mikrofon untuk interkom rombongan.</string>
+          \t<key>NSSpeechRecognitionUsageDescription</key>
+          \t<string>PallTour mengubah ucapan menjadi teks otomatis di peta.</string>
+          """
+          if "NSLocationWhenInUseUsageDescription" not in txt:
+              txt = txt.replace("<dict>\n", "<dict>\n" + keys, 1)
+          plist.write_text(txt)
+          '
+
+      - name: Build Unsigned iOS IPA
+        run: |
+          flutter pub get
+          flutter build ios --release --no-codesign
+          mkdir -p Payload
+          cp -r build/ios/iphoneos/Runner.app Payload/
+          zip -r PallTour-iOS-unsigned.ipa Payload
+
+      - name: Attach iOS IPA ke GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          files: |
+            PallTour-iOS-unsigned.ipa
